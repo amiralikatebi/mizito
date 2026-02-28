@@ -4,6 +4,8 @@ import time
 import logging
 from datetime import datetime
 from dotenv import load_dotenv
+from fastapi import FastAPI
+import threading
 
 load_dotenv()
 
@@ -36,39 +38,35 @@ headers = {
 }
 
 payload = {}
+app = FastAPI()
+status = {"running": False, "pings": 0, "started": None}
 
-def ping(session):
-    try:
-        start = time.time()
-        r = session.post(URL, json=payload, headers=headers, timeout=TIMEOUT)
-        latency = round(time.time() - start, 2)
-        if r.status_code == 200:
-            log.info(f"ONLINE {latency}s")
-            return True
-        if r.status_code == 401:
-            log.error("TOKEN EXPIRED")
-            return False
-        log.warning(f"STATUS {r.status_code} {r.text[:120]}")
-        return True
-    except Exception as e:
-        log.exception(f"ERROR {e}")
-        return True
-
-def main():
-    log.info("START")
+def ping_loop():
     session = requests.Session()
-    count = 0
-    start_time = datetime.now()
+    status["running"] = True
+    status["started"] = datetime.now().isoformat()
     while True:
-        ok = ping(session)
-        if not ok:
-            log.error("STOP")
-            break
-        count += 1
-        if count % 10 == 0:
-            uptime = datetime.now() - start_time
-            log.info(f"STATS pings={count} uptime={uptime}")
+        try:
+            start = time.time()
+            r = session.post(URL, json=payload, headers=headers, timeout=TIMEOUT)
+            latency = round(time.time() - start, 2)
+            if r.status_code == 200:
+                log.info(f"ONLINE {latency}s")
+            elif r.status_code == 401:
+                log.error("TOKEN EXPIRED")
+                break
+            else:
+                log.warning(f"STATUS {r.status_code} {r.text[:120]}")
+        except Exception as e:
+            log.exception(f"ERROR {e}")
+        status["pings"] += 1
         time.sleep(INTERVAL)
+    status["running"] = False
 
-if __name__ == "__main__":
-    main()
+@app.on_event("startup")
+def startup():
+    threading.Thread(target=ping_loop, daemon=True).start()
+
+@app.get("/")
+def root():
+    return {"service": "mizito-keepalive", **status}
